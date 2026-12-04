@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.prompt-forge/
+*.sqlite3*
+*.db
+*.db-*
+.venv/
+build/
+dist/
+*.egg-info/
+reply.json
+request.txt
+prompt.txt
+handoff.txt
