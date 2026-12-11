@@ -75,6 +75,63 @@ class SessionTests(unittest.TestCase):
         self.cli("export", "--out", str(self.path), ok=False)
         self.assertIn("café.txt", self.cli("export"))
 
+    def test_file_outputs_preserve_existing_import_input(self):
+        pending = self.cli("start", "--draft", "Draft a handoff.")
+        source = self.path.with_name("reply.json")
+        original = self.response("prompt", prompt="Draft the handoff.").encode("utf-8")
+        source.write_bytes(original)
+        self.assertIn("already exists", self.cli("request", "--out", str(source), ok=False))
+        self.assertEqual(source.read_bytes(), original)
+        self.assertEqual(self.cli("request"), pending)
+        self.cli("request", "--out", str(self.path.with_name("pending.txt")))
+        self.cli("import", str(source))
+        saved_session = self.path.read_bytes()
+        for command in ("brief", "export"):
+            with self.subTest(command=command):
+                self.assertIn("already exists", self.cli(command, "--out", str(source), ok=False))
+                self.assertEqual(source.read_bytes(), original)
+                output = self.path.with_name(command + ".txt")
+                self.assertEqual(self.cli(command, "--out", str(output)), "")
+                text = output.read_text(encoding="utf-8")
+                self.assertEqual(text, self.cli(command))
+                self.assertIn("already exists", self.cli(command, "--out", str(output), ok=False))
+                self.assertEqual(output.read_text(encoding="utf-8"), text)
+        self.assertEqual(self.path.read_bytes(), saved_session)
+
+    def test_file_output_reserves_current_session_sidecar_paths(self):
+        self.cli("start", "Draft a handoff.")
+        other_dir = self.path.parent / "exports"
+        other_dir.mkdir()
+        before = self.path.read_bytes()
+        for suffix in ("-journal", "-wal", "-shm"):
+            with self.subTest(suffix=suffix):
+                reserved = self.path.with_name(self.path.name + suffix)
+                self.assertFalse(reserved.exists())
+                self.assertIn("SQLite", self.cli("brief", "--out", str(reserved), ok=False))
+                self.assertFalse(reserved.exists())
+                self.cli("brief", "--out", str(other_dir / reserved.name))
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_file_output_refuses_existing_and_dangling_symlinks(self):
+        self.cli("start", "Draft a handoff.")
+        original = self.path.with_name("original.txt")
+        original.write_bytes(b"Original text")
+        absent = self.path.with_name("absent.txt")
+        for target in (original, absent, self.path):
+            with self.subTest(target=target.name):
+                alias = self.path.with_name(target.name + ".link")
+                try:
+                    alias.symlink_to(target.name)
+                except (NotImplementedError, OSError) as exc:
+                    self.skipTest(f"Symlinks unavailable: {exc}")
+                before = target.read_bytes() if target.exists() else None
+                self.cli("brief", "--out", str(alias), ok=False)
+                self.assertEqual(alias.readlink(), Path(target.name))
+                if before is None:
+                    self.assertFalse(target.exists())
+                else:
+                    self.assertEqual(target.read_bytes(), before)
+
     def test_dropped_idea_cannot_be_built_by_delayed_response(self):
         self.cli("start", "--draft", "Create a tool catalog.")
         old = self.response("prompt", prompt="Build a catalog.")

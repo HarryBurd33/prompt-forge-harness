@@ -6,6 +6,7 @@ import json
 import sqlite3
 import sys
 from pathlib import Path
+from unicodedata import normalize
 
 from . import __version__, session
 from .providers import generate
@@ -39,7 +40,7 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument("correction", nargs="?", default="", help="latest correction to apply before drafting")
     stop = sub.add_parser("stop", help="drop this idea immediately and keep its history")
     stop.add_argument("reason", nargs="?", default="")
-    sub.add_parser("request", help="reprint the pending message for any model").add_argument("--out", type=Path, help="write UTF-8 text to this file")
+    sub.add_parser("request", help="reprint the pending message for any model").add_argument("--out", type=Path, help="create a new UTF-8 text file")
     imp = sub.add_parser("import", help="validate a model reply from a UTF-8 file or stdin")
     imp.add_argument("file", nargs="?", default="-", help="JSON reply filename, or - for stdin")
     run = sub.add_parser("run", help="send the pending message to a named API and import its reply")
@@ -48,8 +49,8 @@ def parser() -> argparse.ArgumentParser:
     provider_options(chat)
     sub.add_parser("status", help="show the phase and pending turn")
     sub.add_parser("show", help="show the latest accepted model reply")
-    sub.add_parser("brief", help="print a copyable handoff with the decisions and conversation").add_argument("--out", type=Path, help="write UTF-8 text to this file")
-    sub.add_parser("export", help="print only the current standalone prompt").add_argument("--out", type=Path, help="write UTF-8 text to this file")
+    sub.add_parser("brief", help="print a copyable handoff with the decisions and conversation").add_argument("--out", type=Path, help="create a new UTF-8 text file")
+    sub.add_parser("export", help="print only the current standalone prompt").add_argument("--out", type=Path, help="create a new UTF-8 text file")
     return cli
 
 
@@ -151,6 +152,21 @@ def run_command(args):
                        "messages": len(history)}, indent=2)
 
 
+def write_output(session_path: Path, output: Path, text: str) -> None:
+    database = session_path.resolve()
+    database_name = normalize("NFC", database.name).casefold()
+    filename = output.name.rstrip(" .") if sys.platform == "win32" else output.name
+    if (normalize("NFC", filename).casefold() in
+            {database_name + suffix for suffix in ("-journal", "-wal", "-shm")}
+            and output.parent.samefile(database.parent)):
+        raise session.SessionError(f"{output} is reserved for SQLite session files. Choose a new output path.")
+    try:
+        with output.open("x", encoding="utf-8") as stream:
+            stream.write(text + "\n")
+    except FileExistsError as exc:
+        raise session.SessionError(f"{output} already exists. Choose a new output path.") from exc
+
+
 def main(argv=None) -> int:
     args = parser().parse_args(argv)
     try:
@@ -159,11 +175,7 @@ def main(argv=None) -> int:
         if output is None:
             print(result)
         else:
-            if output.is_file():
-                with output.open("rb") as existing:
-                    if existing.read(16) == b"SQLite format 3\x00":
-                        raise session.SessionError("Choose a text output file separate from any SQLite database.")
-            output.write_text(result + "\n", encoding="utf-8")
+            write_output(args.session, output, result)
     except (ValueError, OSError, sqlite3.Error, RuntimeError) as exc:
         print(f"prompt-forge: {exc}", file=sys.stderr)
         return 1
