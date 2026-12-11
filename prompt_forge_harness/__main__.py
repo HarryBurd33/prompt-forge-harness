@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
+import tempfile
 from pathlib import Path
 from unicodedata import normalize
 
@@ -161,8 +163,25 @@ def write_output(session_path: Path, output: Path, text: str) -> None:
             and output.parent.samefile(database.parent)):
         raise session.SessionError(f"{output} is reserved for SQLite session files. Choose a new output path.")
     try:
-        with output.open("x", encoding="utf-8") as stream:
-            stream.write(text + "\n")
+        if sys.platform == "win32":
+            # Windows exclusive opens can follow a dangling final link. A
+            # same-directory rename refuses to replace any directory entry.
+            if os.path.lexists(output):
+                raise FileExistsError(output)
+            stream = tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=output.parent, delete=False
+            )
+            pending = Path(stream.name)
+            try:
+                with stream:
+                    stream.write(text + "\n")
+                pending.rename(output)
+            except BaseException:
+                pending.unlink(missing_ok=True)
+                raise
+        else:
+            with output.open("x", encoding="utf-8") as stream:
+                stream.write(text + "\n")
     except FileExistsError as exc:
         raise session.SessionError(f"{output} already exists. Choose a new output path.") from exc
 
